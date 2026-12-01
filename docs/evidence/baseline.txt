@@ -1,0 +1,6 @@
+static spike sessions 40
+dynamic spike sessions 40
+static oscillating sessions 60
+dynamic oscillating sessions 60
+docs/evidence/baseline-spike.csv ticks 76 dropped 0 peak live 9 created 11 reaped 8 fleet container s 2420
+docs/evidence/baseline-oscillating.csv ticks 104 dropped 4 peak live 13 created 15 reaped 12 fleet container s 4840
