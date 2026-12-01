@@ -358,3 +358,22 @@ Cowrie against the defender's own sshd, probed from the attacker. Raw output in 
 - Only tells no OpenSSH release would show count. The baseline is OpenSSH 10.2p1, newer than the claim
 - Algorithms: config can drop the legacy set but cant add what Twisted lacks, so it narrows the tell without closing it
 - Host key: each honeypot generates its own. A source that touched the decoy before being flagged meets a changed key after, and stock ssh refuses to connect. One key set shared across the fleet would close it
+
+## static baseline
+
+Same load against the decoy alone and the decoy plus the orchestrated fleet. Raw output in `docs/evidence/baseline*`.
+
+| run | sessions | to the fleet | peak fleet | created | fleet container s |
+|---|---|---|---|---|---|
+| static, spike | 40 | none | 0 | 0 | 0 |
+| dynamic, spike | 40 | 0 | 11 | 11 | 2420 |
+| static, oscillating | 60 | none | 0 | 0 | 0 |
+| dynamic, oscillating | 60 | 0 | 15 | 15 | 4840 |
+
+- Win: about 30% fewer container seconds than a static fleet held at the same peak, 2420 against 3420 and 4840 against 7020. Derived
+- Win: first promote within one tick of the load
+- Loss: same sessions as the decoy alone. The fleet takes no traffic because nothing binds an attacker to it
+- Loss: 3 extra containers at idle, about 140 MiB
+- Loss: the square wave forced 12 promotes in under two minutes, then almost seven minutes to drain
+- Loss: per-source isolation, what the fleet is for, cant be measured with one attacker address and no binding
+- Some rounds ran up to 3.5 s late on the attacker. Every loaded tick still saw one round
