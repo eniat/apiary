@@ -1,5 +1,25 @@
 # evaluation
 
+## summary
+
+Every metric in `evaluation-plan.md`, with its result or the reason it was dropped. Containment detail in `containment.md`.
+
+| area | metric | result |
+|---|---|---|
+| scalability | max concurrent | 80. Churn binds before memory |
+| scalability | scale time with the pool | 2 µs promote, worst case one 5 s tick |
+| scalability | scale time without | 4.02 s median create, 17.14 s with the monitoring stack up |
+| scalability | redirect latency against detached | not resolvable, 15 µs inside a 99 µs spread |
+| scalability | redirect throughput | not measured. Handshakes and short shells, a bulk figure would measure VirtualBox |
+| scalability | per instance cpu and memory | 42.2 MiB and no CPU idle, 40 ms CPU a session |
+| fidelity | nmap service and version | banner matches its claim, offered algorithms give it away |
+| fidelity | unimplemented commands | `ip`, `ss`, `systemctl`, `journalctl` missing |
+| fidelity | same source same honeypot | held across a scale up and a scale down |
+| containment | egress | everything off the bridge dropped, honeypot to honeypot open |
+| containment | escape | 8 of 8 contained, kernel exploit not attempted |
+| containment | limits under stress | cpu, memory and pids held, disk io not testable |
+| dashboards | fleet cpu under load, unique sources | not measured. Nothing binds an attacker to the fleet so no real traffic reaches it |
+
 ## redirect cost
 
 Time in the tc program per redirected packet.
@@ -23,8 +43,7 @@ measured build.
 Samples are small and sparse, every packet a cold cache hit. 3188 ns is an
 upper bound on steady state.
 
-Latency is also a fingerprinting vector. An attacker timing responses could
-tell a redirected service from a direct one.
+Connect time through the redirect was measured end to end under scalability. No difference resolvable.
 
 ## scan thresholds
 
@@ -313,6 +332,14 @@ Hardened honeypots, monitoring stack stopped unless stated. Raw output in `docs/
 - 80 idle: load 11.9, 0.4% CPU pressure
 - Memory alone allows about 208
 
+```mermaid
+xychart-beta
+    title "batch of 5 ready time as the fleet grows"
+    x-axis "running after the batch" ["5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80"]
+    y-axis "seconds" 0 --> 35
+    bar [6.99, 11.44, 18.59, 17.12, 19.75, 15.08, 14.51, 8.78, 12.43, 10.91, 20.58, 22.66, 21.66, 19.15, 31.93, 22.89]
+```
+
 ### per instance
 
 | measure | value |
@@ -369,6 +396,22 @@ Same load against the decoy alone and the decoy plus the orchestrated fleet. Raw
 | dynamic, spike | 40 | 0 | 11 | 11 | 2420 |
 | static, oscillating | 60 | none | 0 | 0 | 0 |
 | dynamic, oscillating | 60 | 0 | 15 | 15 | 4840 |
+
+```mermaid
+xychart-beta
+    title "live honeypots, spike"
+    x-axis "seconds" 0 --> 375
+    y-axis "live" 0 --> 14
+    line [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+```
+
+```mermaid
+xychart-beta
+    title "live honeypots, oscillating"
+    x-axis "seconds" 0 --> 535
+    y-axis "live" 0 --> 14
+    line [1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 13, 13, 13, 13, 12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1]
+```
 
 - Win: about 30% fewer container seconds than a static fleet held at the same peak, 2420 against 3420 and 4840 against 7020. Derived
 - Win: first promote within one tick of the load
