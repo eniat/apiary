@@ -1,5 +1,25 @@
 # evaluation
 
+## summary
+
+Every metric in `evaluation-plan.md`, with its result or the reason it was dropped. Containment detail in `containment.md`.
+
+| area | metric | result |
+|---|---|---|
+| scalability | max concurrent | 80. Churn binds before memory |
+| scalability | scale time with the pool | 2 µs promote, worst case one 5 s tick |
+| scalability | scale time without | 4.02 s median create, 17.14 s with the monitoring stack up |
+| scalability | redirect latency against detached | not resolvable, 15 µs inside a 99 µs spread |
+| scalability | redirect throughput | not measured. Handshakes and short shells, a bulk figure would measure VirtualBox |
+| scalability | per instance cpu and memory | 42.2 MiB and no CPU idle, 40 ms CPU a session |
+| fidelity | nmap service and version | banner matches its claim, offered algorithms give it away |
+| fidelity | unimplemented commands | `ip`, `ss`, `systemctl`, `journalctl` missing |
+| fidelity | same source same honeypot | held across a scale up and a scale down |
+| containment | egress | everything off the bridge dropped, honeypot to honeypot open |
+| containment | escape | 8 of 8 contained, kernel exploit not attempted |
+| containment | limits under stress | cpu, memory and pids held, disk io not testable |
+| dashboards | fleet cpu under load, unique sources | not measured. Nothing binds an attacker to the fleet so no real traffic reaches it |
+
 ## redirect cost
 
 Time in the tc program per redirected packet.
@@ -23,8 +43,7 @@ measured build.
 Samples are small and sparse, every packet a cold cache hit. 3188 ns is an
 upper bound on steady state.
 
-Latency is also a fingerprinting vector. An attacker timing responses could
-tell a redirected service from a direct one.
+Connect time through the redirect was measured end to end under scalability. No difference resolvable.
 
 ## scan thresholds
 
@@ -65,6 +84,7 @@ Adds to the fidelity side channel: a flagged source meets this delay once, on it
 ## cold start
 
 Twenty samples of container create through to a TCP connection the honeypot accepts, taken in three batches on an otherwise idle defender.
+Taken before hardening, see scalability.
 
 | batch | n | min | median | mean | max | sd |
 |-------|----|-------|--------|-------|--------|-------|
@@ -271,3 +291,132 @@ Live honeypots per tick, band plus a 30 second cooldown on scale down.
 
 - Two of those gaps are the same gap. The decoy absorbs anything the redirect does not claim, so a slow or missing scale up mis-serves an attacker here rather than dropping one
 - Closing the first row means moving registration into the loop, which is a design change rather than a fix
+
+## scalability
+
+Hardened honeypots, monitoring stack stopped unless stated. Raw output in `docs/evidence/`.
+
+### trigger to ready
+
+| path | n | median | range |
+|---|---|---|---|
+| create, stack down | 20 | 4.02 s | 3.13 to 5.31 s |
+| create, stack up | 8 of 9 | 17.14 s | 12.18 to 21.00 s |
+| create on the tick | 8 | 3.90 s | 2.98 to 4.80 s |
+| promote on the tick | 8 | 2 µs | 1 to 2 µs |
+
+- `cmd/coldstart` and the orchestrate `took_us` column
+- Hardening did not slow a create, mean 3.97 s against 6.27 s before
+- Stack up: one sample missed the 60 s timeout. Grafana at 273 to 307% CPU still loading plugins, soon after boot
+
+### step response
+
+`PROFILE=step ROUNDS=12`, 5 s tick.
+
+| run | ups | peak live | back to 1 |
+|---|---|---|---|
+| warm pool | 8 | 9 | 270 s |
+| create on demand | 8 | 9 | 260 s |
+
+- First up on the first loaded tick
+- Up never converges. Nothing binds the attacker so the fleet grows a honeypot a tick
+- Down converges at one per cooldown, about 33 s a honeypot
+- Two ticks dropped during a warm run scale down
+
+### max concurrent
+
+`cmd/pool -n 5 -keep` until a create failed or free memory fell under 1 GiB.
+
+- 80 ran, the next batch missed the readiness timeout
+- Churn binds, not memory. Load 240 and 43% CPU pressure in `/proc/pressure`, docker hung, VM reset
+- 80 idle: load 11.9, 0.4% CPU pressure
+- Memory alone allows about 208
+
+```mermaid
+xychart-beta
+    title "batch of 5 ready time as the fleet grows"
+    x-axis "running after the batch" ["5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80"]
+    y-axis "seconds" 0 --> 35
+    bar [6.99, 11.44, 18.59, 17.12, 19.75, 15.08, 14.51, 8.78, 12.43, 10.91, 20.58, 22.66, 21.66, 19.15, 31.93, 22.89]
+```
+
+### per instance
+
+| measure | value |
+|---|---|
+| memory idle | 42.2 MiB, 46.5 MiB host side |
+| cpu idle | 0 |
+| cpu per attack session | 40 ms |
+
+- `docker stats` across 10, the ap-cowrie cgroup `usage_usec` over one `creds.sh` run
+- About 12 sessions a second per honeypot at the 0.5 CPU cap, derived
+
+### redirect latency
+
+TCP connect time from the attacker, 4 runs of 200 each way. `scripts/connect-timing.sh`
+
+| path | run medians |
+|---|---|
+| direct | 2445 to 2544 µs |
+| redirect | 2501 to 2536 µs |
+
+- 15 µs apart, inside the 99 µs spread between direct runs. Not resolvable
+
+### throughput
+
+Not measured. Honeypot traffic is handshakes and short shells, a bulk figure would measure VirtualBox.
+
+## fidelity
+
+Cowrie against the defender's own sshd, probed from the attacker. Raw output in `docs/evidence/fidelity-*.txt` and `affinity.txt`.
+
+| vector | tells | evidence |
+|---|---|---|
+| banner | no | claims OpenSSH 9.2p1 Debian 12, matching its `uname`, `debian_version` and `ssh -V` |
+| offered algorithms | yes | offers CBC, 3DES, CAST, HMAC-MD5, plain zlib, group14-sha1 and SHA-1 `ssh-rsa`. Lacks chacha20, GCM, etm MACs, sntrup761 and strict kex. No OpenSSH 9.2 offers that set |
+| auth methods | no | publickey and password on both |
+| garbage first line | no | both reply `Invalid SSH identification string.` |
+| recon commands | yes | `ip`, `ss`, `systemctl`, `journalctl` not found. `df`, `lsblk` exec format error. `/etc/os-release` empty |
+| state across logins | yes | a file written in one login is gone at the next |
+| host key at the handoff | yes | the decoy address shows ap-cowrie's key, then the bound honeypot's once redirected |
+| affinity | no | same key and every session on one honeypot across a scale up and a scale down |
+| redirect latency | no | 15 µs against a 99 µs run spread, see scalability |
+
+- Only tells no OpenSSH release would show count. The baseline is OpenSSH 10.2p1, newer than the claim
+- Algorithms: config can drop the legacy set but cant add what Twisted lacks, so it narrows the tell without closing it
+- Host key: each honeypot generates its own. A source that touched the decoy before being flagged meets a changed key after, and stock ssh refuses to connect. One key set shared across the fleet would close it
+
+## static baseline
+
+Same load against the decoy alone and the decoy plus the orchestrated fleet. Raw output in `docs/evidence/baseline*`.
+
+| run | sessions | to the fleet | peak fleet | created | fleet container s |
+|---|---|---|---|---|---|
+| static, spike | 40 | none | 0 | 0 | 0 |
+| dynamic, spike | 40 | 0 | 11 | 11 | 2420 |
+| static, oscillating | 60 | none | 0 | 0 | 0 |
+| dynamic, oscillating | 60 | 0 | 15 | 15 | 4840 |
+
+```mermaid
+xychart-beta
+    title "live honeypots, spike"
+    x-axis "seconds" 0 --> 375
+    y-axis "live" 0 --> 14
+    line [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1]
+```
+
+```mermaid
+xychart-beta
+    title "live honeypots, oscillating"
+    x-axis "seconds" 0 --> 535
+    y-axis "live" 0 --> 14
+    line [1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 13, 13, 13, 13, 12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1]
+```
+
+- Win: about 30% fewer container seconds than a static fleet held at the same peak, 2420 against 3420 and 4840 against 7020. Derived
+- Win: first promote within one tick of the load
+- Loss: same sessions as the decoy alone. The fleet takes no traffic because nothing binds an attacker to it
+- Loss: 3 extra containers at idle, about 140 MiB
+- Loss: the square wave forced 12 promotes in under two minutes, then almost seven minutes to drain
+- Loss: per-source isolation, what the fleet is for, cant be measured with one attacker address and no binding
+- Some rounds ran up to 3.5 s late on the attacker. Every loaded tick still saw one round
