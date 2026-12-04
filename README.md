@@ -73,6 +73,7 @@ Method and caveats for every number in [evaluation](docs/evaluation.md).
 - Each honeypot has its own SSH host key, so an attacker moved off the decoy sees the key change
 - Creating containers beside about 80 running stalls the VM
 - Grafana burns three cores loading plugins after it starts
+- What comes next is in the [retrospective](docs/retrospective.md)
 
 ## layout
 
