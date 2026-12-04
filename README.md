@@ -1,57 +1,105 @@
 # Apiary
 
-Dynamic honeypot infrastructure that scales the number of live honeypots
-to match attacker load, then steers malicious traffic onto them in the
-kernel data plane.
+Honeypots that scale with the attack. A kernel hook spots scanners, a control loop grows and shrinks a fleet of SSH honeypots to match, and every honeypot is boxed in so a compromise goes nowhere.
 
-## Demo
+```mermaid
+flowchart LR
+    A[attacker] --> N[defender NIC<br>eBPF flags scanners<br>and counts unserved syns]
+    N --> B[bridge<br>eBPF redirect per source]
+    B --> D[decoy cowrie]
+    B --> F[honeypot fleet<br>hardened cowrie containers]
+    O[orchestrator<br>promote, refill, reap] -. reads unserved .-> N
+    O -. creates and destroys .-> F
+    D --> L[fluent-bit, loki, prometheus, grafana]
+    F --> L
+```
 
-Live honeypot count climbing under a ramp of attack traffic and falling back afterwards, about two minutes.
+## what problem this solves
 
-    asciinema play docs/evidence/demo.cast
+A honeypot is a fake server that records what attackers do. Run a fixed number and you either pay for idle machines or run out when a wave arrives. Apiary adds honeypots as unserved attack traffic rises and removes them as it falls, and locks each one in a container so whatever an attacker runs cant reach anything real.
 
-Driven by `scripts/load.sh` on the ramp profile. The tick and cooldown are shorter than the defaults so the whole arc fits in one view. The numbers behind it are in `docs/evaluation.md`.
+## demo
 
-## The problem
+The recorded run, graphed. Bars are unserved attack syns per tick, the line is live honeypots following them up and back down. Tick and cooldown shortened so it fits in two minutes.
 
-Static honeypot deployments (T-Pot style) run a fixed fleet. Under low
-load you waste resources; under a spike you run out of coverage. The
-design tension, from Vrable et al.'s Potemkin farm (2005), is that
-**scalability, fidelity and containment pull against each other**. Every
-decision here trades one for another, and this repo is a record of which
-trades I made and why.
+```mermaid
+xychart-beta
+    title "recorded run, 5 s ticks"
+    x-axis "seconds" 0 --> 115
+    y-axis 0 --> 6
+    bar [0, 0, 1, 0, 1, 2, 0, 2, 3, 4, 5, 4, 3, 2, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    line [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 4, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1]
+```
 
-## What "self-scaling" means here
+Replay the terminal with `asciinema play docs/evidence/demo.cast`.
 
-- **Signal:** unserved malicious flows and per-honeypot session load.
-- **A scale-up event:** promote a pre-warmed idle honeypot to live and
-register its interface with the redirect data plane.
-- **A scale-down event:** reap an idle honeypot after a cooldown, but
-never mid-session.
+## the technology decision
 
-## Architecture (intended)
+- **eBPF on tc, not OVS.** Steering an attacker is a map write the kernel reads on the next packet, with no rule reload and no second daemon. Cost: the verifier. [0001](docs/decisions/0001-dataplane.md)
+- **Flag at the SYN, never move a live connection.** A rewrite mid connection draws a RST from the honeypot, so a source is steered from its next connection. Cost: the first connection lands on the decoy. [0003](docs/decisions/0003-tcp-handoff.md)
+- **Containers, not VMs.** About 4 s to start and 46 MiB each, against a shared kernel as the boundary. Seccomp, AppArmor, no capabilities, a read only root and cgroup limits narrow it. [containment](docs/containment.md)
+- **A warm pool, not create on demand.** Promotion takes microseconds, a create takes seconds. Cost: two idle containers at all times.
 
-    attacker traffic
-          │
-          ▼
-    [ eBPF/TC redirect ]  ── reads ──▶ redirect map (src IP → honeypot)
-          │                                   ▲
-          ▼                                   │ registrar writes here
-    [ honeypot pool ]  ◀── provisions ── [ orchestrator ]
-          │                                   ▲
-          ▼                                   │ metrics
-    [ log pipeline ]  ─────────────────────────
+## write-ups
 
-## Where it is
+1. [fighting the eBPF verifier](docs/writeups/ebpf-verifier.md)
+2. [why an established TCP connection cant be redirected](docs/writeups/tcp-handoff.md)
+3. [cold start, the warm pool and Potemkin](docs/writeups/cold-start.md)
+4. [scale flapping as an attack surface](docs/writeups/flapping.md)
 
-- Built: isolated lab with containment evidenced, two honeypots with documented telemetry and tested fingerprint vectors, one normalised event shape over both
-- Built: kernel redirect with a working return path, so a redirected attacker completes a real session against a honeypot
-- Built: darknet and scan detection in the kernel, thresholds chosen from a sweep, flagged sources registered from a ring buffer
-- Built: the orchestrator. Warm pool, hysteresis and a cooldown, session affinity, log archival before destroy
-- Next: monitoring and the log pipeline
-- Not proven yet: the orchestrator scales the fleet but does not bind an attacker to the honeypot it just promoted, so the data plane still does the binding. No run has had a session in flight through an orchestrator scale event
-- Topology in `docs/lab-setup.md`, boundary in `docs/decisions/0002-lab-boundary.md`, metrics in `docs/evaluation-plan.md`, handoff in `docs/writeups/tcp-handoff.md`, flapping in `docs/writeups/flapping.md`
+## numbers
 
-## lineage
+```mermaid
+xychart-beta
+    title "seconds from deciding to scale to a honeypot that answers"
+    x-axis ["promote from pool", "create", "create, monitoring up"]
+    y-axis "seconds" 0 --> 20
+    bar [0.000002, 4.02, 17.14]
+```
 
-The warm pool is the same answer Potemkin gave in 2005. That work cloned idle virtual machines copy on write so a honeypot existed before the attacker needed one, because booting on demand lost the connection that triggered it. Containers and eBPF did not exist then and the constraint has not moved. Measured here at twenty cold starts spanning 2.7 to 11.6 seconds against a promotion that is a map write.
+| measure | result |
+|---|---|
+| added connect latency through the redirect | none resolvable |
+| honeypots before the 4 vCPU VM stops coping | 80 |
+| escape and exhaustion attempts | all contained |
+| egress from a honeypot | dropped, except to other honeypots |
+| fingerprint vectors that give it away | 4 of 9 |
+
+Method and caveats for every number in [evaluation](docs/evaluation.md).
+
+## what it does not do yet
+
+- Nothing binds an attacker to the honeypot the orchestrator promotes. In every measured run the decoy served all traffic and the fleet took none, so against the decoy alone it costs more and serves the same
+- Each honeypot has its own SSH host key, so an attacker moved off the decoy sees the key change
+- Creating containers beside about 80 running stalls the VM
+- Grafana burns three cores loading plugins after it starts
+
+## layout
+
+- `dataplane/` eBPF programs and the loader
+- `orchestrator/` control loop, provisioner, reaper, registrar
+- `honeypots/` cowrie and dionaea with their hardening profiles
+- `deploy/monitoring/` fluent-bit, loki, prometheus, grafana
+- `scripts/` lab rules, load generator, test batteries
+- `docs/` decisions, evaluation, containment, write-ups
+
+## running it
+
+Built for an isolated lab, never the internet. Two VirtualBox VMs on a host-only network, see [lab setup](docs/lab-setup.md). On the defender, from the repo root:
+
+```bash
+scripts/setup.sh
+sudo scripts/lab-rules.sh
+docker compose -f honeypots/cowrie/docker-compose.yml up -d
+docker compose -f honeypots/dionaea/docker-compose.yml up -d
+docker compose -f deploy/monitoring/docker-compose.yml up -d
+(cd dataplane && go build -o /tmp/apiary-loader .)
+(cd orchestrator && go build -o /tmp/apiary-orchestrate ./cmd/orchestrate)
+sudo APIARY_IFACE="$(make iface)" /tmp/apiary-loader
+```
+
+Then in a second terminal:
+
+```bash
+sudo /tmp/apiary-orchestrate -seccomp honeypots/cowrie/seccomp.json -apparmor apiary-cowrie
+```
